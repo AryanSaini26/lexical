@@ -2757,26 +2757,6 @@ function $extendSelectionForDeletion(
     granularity,
     rootElement,
   );
-  // At a soft wrap Firefox can change only the caret's affinity. Move
-  // once more from that position so the browser still chooses the character.
-  if (
-    IS_FIREFOX &&
-    wasCollapsed &&
-    granularity === 'character' &&
-    anchor.type === 'text' &&
-    anchorOffset > 0 &&
-    anchorOffset < anchorNode.getTextContentSize() &&
-    domSelection.focusNode === anchorDOM &&
-    domSelection.focusOffset === anchorOffset
-  ) {
-    moveNativeSelection(
-      domSelection,
-      'move',
-      isBackward ? 'backward' : 'forward',
-      granularity,
-      rootElement,
-    );
-  }
   if (domSelection.rangeCount === 0) {
     return false;
   }

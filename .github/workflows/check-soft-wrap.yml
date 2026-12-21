@@ -1,63 +1,104 @@
-name: Verify soft wrap deletion
+name: Compare Lexical releases at soft wraps
 on:
   push:
     branches: [verify/soft-wrap]
 permissions:
   contents: read
 jobs:
-  check:
+  compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      CI: 'true'
-      E2E_PORT: '4000'
-      E2E_EDITOR_MODE: rich-text
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v6
         with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup-pnpm
-        with:
-          node-version: '24.x'
-      - run: pnpm exec playwright install firefox chromium
-      - name: Measure native movement at a wrap
+          node-version: 24
+      - name: Exercise the same editor against published versions
+        shell: bash
         run: |
-          node --input-type=module <<'JS'
-          import {firefox,chromium} from 'playwright';
-          for (const engine of [firefox,chromium]) {
-            const b=await engine.launch();
-            const p=await b.newPage();
-            await p.setContent('<p contenteditable style="font:16px monospace;width:10.5ch;word-break:break-all">abcdefghijABCDEFGHIJ</p>');
-            console.log(engine.name(),b.version(),await p.evaluate(()=>{
-              const el=document.querySelector("p"),n=el.firstChild,s=getSelection();
-              el.focus();
-              const rows=[];
-              for(const start of [9,10,11]) for(const dir of ['backward','forward']){
-                s.setBaseAndExtent(n,start,n,start);
-                s.modify('move',dir,'character');
-                const first=s.focusOffset;
-                s.modify('move',dir,'character');
-                rows.push([start,dir,first,s.focusOffset]);
+          cd "$RUNNER_TEMP"
+          mkdir wrap-check && cd wrap-check
+          npm init -y >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund playwright@1.63.0 esbuild@0.25.12
+          npx playwright install firefox chromium
+          for version in 0.49.0 0.54.0; do
+            mkdir "$version"
+            echo '{"private":true}' > "$version/package.json"
+            npm install --prefix "$version" --ignore-scripts --no-audit --no-fund "lexical@$version" "@lexical/plain-text@$version"
+          done
+          cat > run.mjs <<'JS'
+          import {firefox, chromium} from 'playwright';
+          import {build} from 'esbuild';
+          import assert from 'node:assert/strict';
+          for (const engine of [firefox, chromium]) {
+            const browser = await engine.launch();
+            console.log(engine.name(), browser.version());
+            for (const version of ['0.49.0','0.54.0']) {
+              const result = await build({
+                stdin: {resolveDir: process.cwd()+'/'+version, contents: `
+                  import {createEditor,$getRoot,$createParagraphNode,$createTextNode,$getSelection} from 'lexical';
+                  import {registerPlainText} from '@lexical/plain-text';
+                  const editor = createEditor({namespace:'wrap', onError:err=>{throw err}});
+                  const root = document.getElementById('editor');
+                  editor.setRootElement(root);
+                  registerPlainText(editor);
+                  window.read = () => editor.getEditorState().read(()=>[$getRoot().getTextContent(),$getSelection()?.anchor?.offset]);
+                  window.place = (text,offset) => {
+                    root.focus();
+                    editor.update(()=>{
+                      const node = $createTextNode(text);
+                      $getRoot().clear().append($createParagraphNode().append(node));
+                      node.select(offset,offset);
+                    }, {discrete:true});
+                  };
+                `},
+                define:{'process.env.NODE_ENV':'"production"'},
+                bundle:true, write:false, platform:'browser'
+              });
+              for (const kind of ['Latin','CJK']) {
+                const page = await browser.newPage({viewport:{width:1600,height:700}});
+                await page.setContent('<div id="editor" contenteditable="true" style="font:16px monospace;word-break:break-all;white-space:pre-wrap"></div>');
+                await page.addScriptTag({content:result.outputFiles[0].text});
+                const chars = Array.from({length:198},(_,i)=>String.fromCharCode((kind==='CJK'?0x4e00:97)+i%20)).join('');
+                const wraps = await page.evaluate(text=>{
+                  const el=document.getElementById('editor');
+                  window.place(text,1);
+                  const n=el.querySelector('[data-lexical-text]').firstChild;
+                  const r=document.createRange();
+                  r.setStart(n,0); r.setEnd(n,51);
+                  el.style.width=(r.getBoundingClientRect().width+1)+'px';
+                  const lines=[];
+                  let y;
+                  for(let i=0;i<n.length;i++){
+                    r.setStart(n,i); r.setEnd(n,i+1);
+                    const top=r.getBoundingClientRect().top;
+                    if(y!==undefined && top>y+4)lines.push(i);
+                    y=top;
+                  }
+                  return lines;
+                },chars);
+                console.log(version,kind,'wraps',wraps);
+                assert.deepEqual(wraps.slice(0,2),[51,102]);
+                for(const offset of [50,51,52,102]) {
+                  for (const key of ['Backspace','Delete']) {
+                    await page.evaluate(([text,pos])=>window.place(text,pos),[chars,offset]);
+                    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+                    const before=await page.evaluate(()=>window.read());
+                    assert.deepEqual(before,[chars,offset]);
+                    await page.keyboard.press(key);
+                    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+                    const [actual,caret]=await page.evaluate(()=>window.read());
+                    const at=key==='Backspace'?offset-1:offset;
+                    const expected=chars.slice(0,at)+chars.slice(at+1);
+                    console.log(engine.name(),version,kind,key,offset,'deleted',chars.length-actual.length,'caret',caret);
+                    if(actual===chars && engine===firefox && version==='0.49.0' && wraps.includes(offset))continue;
+                    assert.equal(actual,expected);
+                    assert.equal(caret,at);
+                  }
+                }
+                await page.close();
               }
-              return rows;
-            }));
-            await b.close();
+            }
+            await browser.close();
           }
           JS
-      - name: Before
-        run: |
-          git checkout 2292c35ff8d580ded6f73e0d60312d1a72180888 -- packages/lexical/src/LexicalSelection.ts
-          pnpm run prepare-ci
-          pnpm run test-e2e-firefox Selection.spec.mjs -g 'Backspace at a soft wrap' --retries=0 || echo "Check baseline failure above"
-          git checkout HEAD -- packages/lexical/src/LexicalSelection.ts
-      - name: After
-        run: |
-          pnpm run prepare-ci
-          pnpm run test-e2e-firefox Selection.spec.mjs -g 'Backspace at a soft wrap' --retries=0
-          pnpm run test-e2e-chromium Selection.spec.mjs -g 'Backspace at a soft wrap' --retries=0
-      - name: Formatting and lint
-        if: always()
-        run: |
-          pnpm exec prettier --check packages/lexical/src/LexicalSelection.ts packages/lexical-playground/__tests__/e2e/Selection.spec.mjs
-          pnpm exec eslint packages/lexical/src/LexicalSelection.ts packages/lexical-playground/__tests__/e2e/Selection.spec.mjs
+          node run.mjs

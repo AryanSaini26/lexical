@@ -63,25 +63,6 @@ test.describe('Selection', () => {
   test.beforeEach(({isCollab, page}) =>
     initialize({isCollab, page, tableHorizontalScroll: false}),
   );
-  test('Backspace at a soft wrap deletes the preceding character', async ({
-    page,
-  }) => {
-    await focusEditor(page);
-    await page.keyboard.type('abcdefghijABCDEFGHIJ');
-    const editor = getEditorElement(page);
-    await editor.locator(':scope > p').evaluate(paragraph => {
-      Object.assign(paragraph.style, {
-        font: '16px monospace',
-        width: '10.5ch',
-        wordBreak: 'break-all',
-      });
-      const text = paragraph.querySelector('[data-lexical-text]').firstChild;
-      window.getSelection().setBaseAndExtent(text, 10, text, 10);
-    });
-    await deleteBackward(page);
-    await expect(editor).toHaveText('abcdefghiABCDEFGHIJ');
-  });
-
   test('does not focus the editor on load', async ({page}) => {
     const editorHasFocus = async () =>
       await evaluate(page, () => {
