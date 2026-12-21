@@ -1,0 +1,63 @@
+name: Verify soft wrap deletion
+on:
+  push:
+    branches: [verify/soft-wrap]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      E2E_PORT: '4000'
+      E2E_EDITOR_MODE: rich-text
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pnpm
+        with:
+          node-version: '24.x'
+      - run: pnpm exec playwright install firefox chromium
+      - name: Measure native movement at a wrap
+        run: |
+          node --input-type=module <<'JS'
+          import {firefox,chromium} from 'playwright';
+          for (const engine of [firefox,chromium]) {
+            const b=await engine.launch();
+            const p=await b.newPage();
+            await p.setContent('<p contenteditable style="font:16px monospace;width:10.5ch;word-break:break-all">abcdefghijABCDEFGHIJ</p>');
+            console.log(engine.name(),b.version(),await p.evaluate(()=>{
+              const el=document.querySelector("p"),n=el.firstChild,s=getSelection();
+              el.focus();
+              const rows=[];
+              for(const start of [9,10,11]) for(const dir of ['backward','forward']){
+                s.setBaseAndExtent(n,start,n,start);
+                s.modify('move',dir,'character');
+                const first=s.focusOffset;
+                s.modify('move',dir,'character');
+                rows.push([start,dir,first,s.focusOffset]);
+              }
+              return rows;
+            }));
+            await b.close();
+          }
+          JS
+      - name: Before
+        run: |
+          git checkout 2292c35ff8d580ded6f73e0d60312d1a72180888 -- packages/lexical/src/LexicalSelection.ts
+          pnpm run prepare-ci
+          pnpm run test-e2e-firefox Selection.spec.mjs -g 'Backspace at a soft wrap' --retries=0 || echo "Check baseline failure above"
+          git checkout HEAD -- packages/lexical/src/LexicalSelection.ts
+      - name: After
+        run: |
+          pnpm run prepare-ci
+          pnpm run test-e2e-firefox Selection.spec.mjs -g 'Backspace at a soft wrap' --retries=0
+          pnpm run test-e2e-chromium Selection.spec.mjs -g 'Backspace at a soft wrap' --retries=0
+      - name: Formatting and lint
+        if: always()
+        run: |
+          pnpm exec prettier --check packages/lexical/src/LexicalSelection.ts packages/lexical-playground/__tests__/e2e/Selection.spec.mjs
+          pnpm exec eslint packages/lexical/src/LexicalSelection.ts packages/lexical-playground/__tests__/e2e/Selection.spec.mjs
