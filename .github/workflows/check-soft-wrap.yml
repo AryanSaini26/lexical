@@ -20,7 +20,7 @@ jobs:
           npm init -y >/dev/null
           npm install --ignore-scripts --no-audit --no-fund playwright@1.63.0 esbuild@0.25.12
           npx playwright install firefox chromium
-          for version in 0.49.0 0.54.0; do
+          for version in 0.49.0 0.50.0 0.54.0; do
             mkdir "$version"
             echo '{"private":true}' > "$version/package.json"
             npm install --prefix "$version" --ignore-scripts --no-audit --no-fund "lexical@$version" "@lexical/plain-text@$version"
@@ -32,7 +32,7 @@ jobs:
           for (const engine of [firefox, chromium]) {
             const browser = await engine.launch();
             console.log(engine.name(), browser.version());
-            for (const version of ['0.49.0','0.54.0']) {
+            for (const version of ['0.49.0','0.50.0','0.54.0']) {
               const result = await build({
                 stdin: {resolveDir: process.cwd()+'/'+version, contents: `
                   import {createEditor,$getRoot,$createParagraphNode,$createTextNode,$getSelection} from 'lexical';
